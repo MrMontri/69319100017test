@@ -1,0 +1,93 @@
+{
+  "entities": {
+    "User": {
+      "properties": {
+        "id": { "type": "string" },
+        "username": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "fullName": { "type": "string", "maxLength": 100 }
+      }
+    },
+    "Product": {
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string", "maxLength": 30 },
+        "name": { "type": "string", "maxLength": 150 },
+        "category": { "type": "string", "maxLength": 50 },
+        "price": { "type": "number" },
+        "cost": { "type": "number" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "StockIn": {
+      "properties": {
+        "id": { "type": "string" },
+        "productId": { "type": "string" },
+        "productCode": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "date": { "type": "string" },
+        "note": { "type": "string", "maxLength": 250 },
+        "staffName": { "type": "string" }
+      }
+    },
+    "StockOut": {
+      "properties": {
+        "id": { "type": "string" },
+        "productId": { "type": "string" },
+        "productCode": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "recipient": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string" },
+        "note": { "type": "string", "maxLength": 250 },
+        "staffName": { "type": "string" }
+      }
+    },
+    "Supplier": {
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string", "maxLength": 150 },
+        "contactPerson": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 100 },
+        "address": { "type": "string", "maxLength": 250 }
+      }
+    }
+  },
+  "firestore": {
+    "paths": {
+      "users/{userId}": {
+        "schema": "User",
+        "read": "true",
+        "write": "true"
+      },
+      "products/{productId}": {
+        "schema": "Product",
+        "read": "true",
+        "write": "true"
+      },
+      "stockIn/{stockInId}": {
+        "schema": "StockIn",
+        "read": "true",
+        "write": "true"
+      },
+      "stockOut/{stockOutId}": {
+        "schema": "StockOut",
+        "read": "true",
+        "write": "true"
+      },
+      "suppliers/{supplierId}": {
+        "schema": "Supplier",
+        "read": "true",
+        "write": "true"
+      }
+    }
+  }
+}

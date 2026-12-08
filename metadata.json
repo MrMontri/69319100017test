@@ -1,0 +1,6 @@
+{
+  "name": "WarehousePro - ระบบจัดการคลังสินค้า",
+  "description": "ระบบจัดการคลังสินค้าครบวงจร พร้อมระบบสต็อกเข้า-ออก ซัพพลายเออร์ และรายงาน ในธีมสีขาวเขียว",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
