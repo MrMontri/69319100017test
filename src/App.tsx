@@ -13,7 +13,8 @@ import {
   doc,
   setDoc,
   deleteDoc,
-  getDocs
+  getDocFromCache,
+  getDocFromServer
 } from 'firebase/firestore';
 import firebaseConfig from '@/firebase-applet-config.json';
 
@@ -43,7 +44,8 @@ import {
   Menu,
   X,
   Cloud,
-  Database
+  Database,
+  Loader2
 } from 'lucide-react';
 
 // Initialize Firebase
@@ -109,10 +111,10 @@ export interface Supplier {
   address: string;
 }
 
-// --- INITIAL SEED DATA ---
+// --- INITIAL SEED DATA FOR FIREBASE ---
 const INITIAL_USERS: UserAccount[] = [
-  { id: 'u1', username: 'admin', email: 'admin@warehouse.com', role: 'admin', fullName: 'สมชาย ผู้ดูแลระบบ (Admin)' },
-  { id: 'u2', username: 'staff', email: 'staff@warehouse.com', role: 'staff', fullName: 'สมหญิง เจ้าหน้าที่คลัง (Staff)' }
+  { id: 'u1', username: 'admin@warehouse.com', email: 'admin@warehouse.com', role: 'admin', fullName: 'สมชาย ผู้ดูแลระบบ (Admin)' },
+  { id: 'u2', username: 'staff@warehouse.com', email: 'staff@warehouse.com', role: 'staff', fullName: 'สมหญิง เจ้าหน้าที่คลัง (Staff)' }
 ];
 
 const INITIAL_PRODUCTS: Product[] = [
@@ -131,13 +133,11 @@ const INITIAL_SUPPLIERS: Supplier[] = [
 ];
 
 const INITIAL_STOCK_IN: StockInRecord[] = [
-  { id: 'in-1', productId: 'p1', productCode: 'SKU-001', productName: 'กระดาษ A4 80 แกรม (Box)', quantity: 50, unitCost: 520, supplierId: 's1', supplierName: 'บริษัท ซัพพลาย โปร จำกัด', date: '2026-12-01', note: 'รับเข้าสต็อกประจำเดือนธันวาคม', staffName: 'สมชาย ผู้ดูแลระบบ (Admin)' },
-  { id: 'in-2', productId: 'p2', productCode: 'SKU-002', productName: 'หมึกพิมพ์ HP LaserJet Black', quantity: 10, unitCost: 1750, supplierId: 's2', supplierName: 'หจก. ไอที โลจิสติกส์ พลัส', date: '2026-12-02', note: 'สั่งซื้อเพิ่มรอบด่วน', staffName: 'สมหญิง เจ้าหน้าที่คลัง (Staff)' }
+  { id: 'in-1', productId: 'p1', productCode: 'SKU-001', productName: 'กระดาษ A4 80 แกรม (Box)', quantity: 50, unitCost: 520, supplierId: 's1', supplierName: 'บริษัท ซัพพลาย โปร จำกัด', date: '2026-12-01', note: 'รับเข้าสต็อกประจำเดือนธันวาคม', staffName: 'สมชาย ผู้ดูแลระบบ (Admin)' }
 ];
 
 const INITIAL_STOCK_OUT: StockOutRecord[] = [
-  { id: 'out-1', productId: 'p1', productCode: 'SKU-001', productName: 'กระดาษ A4 80 แกรม (Box)', quantity: 5, recipient: 'แผนกบัญชีและการเงิน', date: '2026-12-04', note: 'เบิกใช้งานประจำสำนักงาน', staffName: 'สมหญิง เจ้าหน้าที่คลัง (Staff)' },
-  { id: 'out-2', productId: 'p4', productCode: 'SKU-004', productName: 'แฟ้มสะสมเอกสารสันกว้าง A4', quantity: 10, recipient: 'แผนกทรัพยากรบุคคล', date: '2026-12-05', note: 'เบิกจัดเก็บประวัติพนักงานใหม่', staffName: 'สมชาย ผู้ดูแลระบบ (Admin)' }
+  { id: 'out-1', productId: 'p1', productCode: 'SKU-001', productName: 'กระดาษ A4 80 แกรม (Box)', quantity: 5, recipient: 'แผนกบัญชีและการเงิน', date: '2026-12-04', note: 'เบิกใช้งานประจำสำนักงาน', staffName: 'สมหญิง เจ้าหน้าที่คลัง (Staff)' }
 ];
 
 export default function App() {
@@ -147,99 +147,83 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<string>('dashboard');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [firebaseConnected, setFirebaseConnected] = useState<boolean>(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [firebaseStatus, setFirebaseStatus] = useState<'connected' | 'syncing' | 'error'>('syncing');
 
-  // Data states synced with Firestore
+  // Data states
   const [products, setProducts] = useState<Product[]>([]);
   const [stockInList, setStockInList] = useState<StockInRecord[]>([]);
   const [stockOutList, setStockOutList] = useState<StockOutRecord[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [users, setUsers] = useState<UserAccount[]>([]);
 
-  // Firestore Real-time Sync & Initial Seeding
+  // Real-time Firestore Sync with automatic seeding if empty
   useEffect(() => {
-    // 1. Products
+    setIsLoading(true);
+
     const unsubProducts = onSnapshot(
       collection(db, 'products'),
       snapshot => {
         if (snapshot.empty) {
-          // Seed initial products
-          INITIAL_PRODUCTS.forEach(p => {
-            setDoc(doc(db, 'products', p.id), p);
-          });
+          INITIAL_PRODUCTS.forEach(p => setDoc(doc(db, 'products', p.id), p));
         } else {
-          const list = snapshot.docs.map(doc => doc.data() as Product);
-          setProducts(list);
+          setProducts(snapshot.docs.map(doc => doc.data() as Product));
         }
-        setFirebaseConnected(true);
+        setFirebaseStatus('connected');
+        setIsLoading(false);
       },
       err => {
         console.error('Firestore products error:', err);
-        setFirebaseConnected(false);
+        setFirebaseStatus('error');
         setProducts(INITIAL_PRODUCTS);
+        setIsLoading(false);
       }
     );
 
-    // 2. Stock In
     const unsubStockIn = onSnapshot(
       collection(db, 'stockIn'),
       snapshot => {
         if (snapshot.empty) {
-          INITIAL_STOCK_IN.forEach(item => {
-            setDoc(doc(db, 'stockIn', item.id), item);
-          });
+          INITIAL_STOCK_IN.forEach(item => setDoc(doc(db, 'stockIn', item.id), item));
         } else {
-          const list = snapshot.docs.map(doc => doc.data() as StockInRecord);
-          setStockInList(list);
+          setStockInList(snapshot.docs.map(doc => doc.data() as StockInRecord));
         }
       },
       () => setStockInList(INITIAL_STOCK_IN)
     );
 
-    // 3. Stock Out
     const unsubStockOut = onSnapshot(
       collection(db, 'stockOut'),
       snapshot => {
         if (snapshot.empty) {
-          INITIAL_STOCK_OUT.forEach(item => {
-            setDoc(doc(db, 'stockOut', item.id), item);
-          });
+          INITIAL_STOCK_OUT.forEach(item => setDoc(doc(db, 'stockOut', item.id), item));
         } else {
-          const list = snapshot.docs.map(doc => doc.data() as StockOutRecord);
-          setStockOutList(list);
+          setStockOutList(snapshot.docs.map(doc => doc.data() as StockOutRecord));
         }
       },
       () => setStockOutList(INITIAL_STOCK_OUT)
     );
 
-    // 4. Suppliers
     const unsubSuppliers = onSnapshot(
       collection(db, 'suppliers'),
       snapshot => {
         if (snapshot.empty) {
-          INITIAL_SUPPLIERS.forEach(s => {
-            setDoc(doc(db, 'suppliers', s.id), s);
-          });
+          INITIAL_SUPPLIERS.forEach(s => setDoc(doc(db, 'suppliers', s.id), s));
         } else {
-          const list = snapshot.docs.map(doc => doc.data() as Supplier);
-          setSuppliers(list);
+          setSuppliers(snapshot.docs.map(doc => doc.data() as Supplier));
         }
       },
       () => setSuppliers(INITIAL_SUPPLIERS)
     );
 
-    // 5. Users
     const unsubUsers = onSnapshot(
       collection(db, 'users'),
       snapshot => {
         if (snapshot.empty) {
-          INITIAL_USERS.forEach(u => {
-            setDoc(doc(db, 'users', u.id), u);
-          });
+          INITIAL_USERS.forEach(u => setDoc(doc(db, 'users', u.id), u));
         } else {
-          const list = snapshot.docs.map(doc => doc.data() as UserAccount);
-          setUsers(list);
+          setUsers(snapshot.docs.map(doc => doc.data() as UserAccount));
         }
       },
       () => setUsers(INITIAL_USERS)
@@ -262,18 +246,18 @@ export default function App() {
     }
   }, [currentUser]);
 
-  // Firestore Write Helpers
+  // Firestore Write Operations
   const saveProductToFirestore = async (product: Product) => {
     try {
       await setDoc(doc(db, 'products', product.id), product);
     } catch (e) {
       console.error('Error saving product:', e);
       setProducts(prev => {
-        const index = prev.findIndex(p => p.id === product.id);
-        if (index >= 0) {
-          const copy = [...prev];
-          copy[index] = product;
-          return copy;
+        const i = prev.findIndex(p => p.id === product.id);
+        if (i >= 0) {
+          const c = [...prev];
+          c[i] = product;
+          return c;
         }
         return [product, ...prev];
       });
@@ -293,7 +277,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'stockIn', record.id), record);
     } catch (e) {
-      console.error('Error adding stock in:', e);
+      console.error('Error saving stock in:', e);
       setStockInList(prev => [record, ...prev]);
     }
   };
@@ -302,7 +286,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'stockOut', record.id), record);
     } catch (e) {
-      console.error('Error adding stock out:', e);
+      console.error('Error saving stock out:', e);
       setStockOutList(prev => [record, ...prev]);
     }
   };
@@ -353,257 +337,245 @@ export default function App() {
     );
   }
 
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center text-neutral-600 space-y-3 font-sans">
+        <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
+        <p className="text-xs font-medium">กำลังเชื่อมต่อฐานข้อมูล Firebase Firestore...</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-900">
-      {/* Top Header */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="md:hidden p-2 text-slate-600 hover:text-emerald-600 focus:outline-hidden"
-              aria-label="Toggle Menu"
-            >
-              {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-            </button>
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center text-white shadow-md shadow-emerald-600/20">
-                <Boxes className="w-6 h-6" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-lg font-bold tracking-tight text-slate-900 leading-tight">
-                    WarehousePro
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 text-emerald-700 text-[10px] font-semibold rounded-full border border-emerald-200">
-                    <Cloud className="w-3 h-3" /> Firebase Sync
-                  </span>
-                </div>
-                <span className="text-xs text-emerald-700 font-medium">ระบบจัดการคลังสินค้าออนไลน์</span>
-              </div>
+    <div className="min-h-screen bg-neutral-50/60 flex flex-col lg:flex-row font-sans text-neutral-900">
+      
+      {/* Mobile Top Bar */}
+      <header className="lg:hidden bg-white border-b border-neutral-200 px-4 py-3.5 flex items-center justify-between sticky top-0 z-30">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="p-2 text-neutral-700 hover:text-emerald-600 rounded-lg hover:bg-neutral-100 transition-colors"
+            aria-label="Open Sidebar"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-md bg-emerald-600 flex items-center justify-center text-white font-bold text-xs">
+              W
             </div>
-          </div>
-
-          <nav className="hidden lg:flex items-center gap-1 text-sm font-medium text-slate-600">
-            <NavLink
-              active={activeTab === 'dashboard'}
-              onClick={() => setActiveTab('dashboard')}
-              icon={<BarChart3 className="w-4 h-4" />}
-              label="ภาพรวมระบบ"
-            />
-            <NavLink
-              active={activeTab === 'inventory'}
-              onClick={() => setActiveTab('inventory')}
-              icon={<Package className="w-4 h-4" />}
-              label="คลังสินค้า"
-            />
-            <NavLink
-              active={activeTab === 'stock-in'}
-              onClick={() => setActiveTab('stock-in')}
-              icon={<ArrowDownRight className="w-4 h-4" />}
-              label="รับสินค้าเข้า"
-            />
-            <NavLink
-              active={activeTab === 'stock-out'}
-              onClick={() => setActiveTab('stock-out')}
-              icon={<ArrowUpRight className="w-4 h-4" />}
-              label="เบิกสินค้าออก"
-            />
-            <NavLink
-              active={activeTab === 'suppliers'}
-              onClick={() => setActiveTab('suppliers')}
-              icon={<Truck className="w-4 h-4" />}
-              label="ซัพพลายเออร์"
-            />
-            <NavLink
-              active={activeTab === 'reports'}
-              onClick={() => setActiveTab('reports')}
-              icon={<FileSpreadsheet className="w-4 h-4" />}
-              label="รายงาน & วิเคราะห์"
-            />
-            {currentUser.role === 'admin' && (
-              <NavLink
-                active={activeTab === 'users'}
-                onClick={() => setActiveTab('users')}
-                icon={<Users className="w-4 h-4" />}
-                label="ผู้ใช้งาน"
-              />
-            )}
-          </nav>
-
-          <div className="flex items-center gap-4 shrink-0">
-            <div className="hidden sm:flex flex-col text-right">
-              <span className="text-xs font-semibold text-slate-800">{currentUser.fullName}</span>
-              <span className="text-[11px] text-emerald-700 uppercase tracking-wider font-semibold">
-                {currentUser.role === 'admin' ? 'ผู้ดูแลระบบ (Admin)' : 'พนักงาน (Staff)'}
-              </span>
-            </div>
-            <button
-              onClick={() => setCurrentUser(null)}
-              className="flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors border border-rose-200"
-              title="ออกจากระบบ"
-            >
-              <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">ออกจากระบบ</span>
-            </button>
+            <span className="text-sm font-bold tracking-tight text-neutral-900">WarehousePro</span>
           </div>
         </div>
-
-        {mobileMenuOpen && (
-          <div className="lg:hidden border-t border-slate-200 bg-white px-4 pt-2 pb-4 space-y-1">
-            <MobileNavLink
-              active={activeTab === 'dashboard'}
-              onClick={() => { setActiveTab('dashboard'); setMobileMenuOpen(false); }}
-              icon={<BarChart3 className="w-4 h-4" />}
-              label="ภาพรวมระบบ"
-            />
-            <MobileNavLink
-              active={activeTab === 'inventory'}
-              onClick={() => { setActiveTab('inventory'); setMobileMenuOpen(false); }}
-              icon={<Package className="w-4 h-4" />}
-              label="คลังสินค้า"
-            />
-            <MobileNavLink
-              active={activeTab === 'stock-in'}
-              onClick={() => { setActiveTab('stock-in'); setMobileMenuOpen(false); }}
-              icon={<ArrowDownRight className="w-4 h-4" />}
-              label="รับสินค้าเข้า"
-            />
-            <MobileNavLink
-              active={activeTab === 'stock-out'}
-              onClick={() => { setActiveTab('stock-out'); setMobileMenuOpen(false); }}
-              icon={<ArrowUpRight className="w-4 h-4" />}
-              label="เบิกสินค้าออก"
-            />
-            <MobileNavLink
-              active={activeTab === 'suppliers'}
-              onClick={() => { setActiveTab('suppliers'); setMobileMenuOpen(false); }}
-              icon={<Truck className="w-4 h-4" />}
-              label="ซัพพลายเออร์"
-            />
-            <MobileNavLink
-              active={activeTab === 'reports'}
-              onClick={() => { setActiveTab('reports'); setMobileMenuOpen(false); }}
-              icon={<FileSpreadsheet className="w-4 h-4" />}
-              label="รายงาน & วิเคราะห์"
-            />
-            {currentUser.role === 'admin' && (
-              <MobileNavLink
-                active={activeTab === 'users'}
-                onClick={() => { setActiveTab('users'); setMobileMenuOpen(false); }}
-                icon={<Users className="w-4 h-4" />}
-                label="ผู้ใช้งาน"
-              />
-            )}
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-neutral-700 truncate max-w-[100px]">{currentUser.fullName}</span>
+          <button
+            onClick={() => setCurrentUser(null)}
+            className="p-1.5 text-neutral-500 hover:text-rose-600 rounded-lg transition-colors"
+            title="ออกจากระบบ"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            products={products}
-            stockInList={stockInList}
-            stockOutList={stockOutList}
-            suppliers={suppliers}
-            setActiveTab={setActiveTab}
-          />
-        )}
-        {activeTab === 'inventory' && (
-          <InventoryView
-            products={products}
-            onSaveProduct={saveProductToFirestore}
-            onDeleteProduct={deleteProductFromFirestore}
-            currentUser={currentUser}
-          />
-        )}
-        {activeTab === 'stock-in' && (
-          <StockInView
-            products={products}
-            onSaveProduct={saveProductToFirestore}
-            stockInList={stockInList}
-            onAddStockIn={addStockInToFirestore}
-            suppliers={suppliers}
-            currentUser={currentUser}
-          />
-        )}
-        {activeTab === 'stock-out' && (
-          <StockOutView
-            products={products}
-            onSaveProduct={saveProductToFirestore}
-            stockOutList={stockOutList}
-            onAddStockOut={addStockOutToFirestore}
-            currentUser={currentUser}
-          />
-        )}
-        {activeTab === 'suppliers' && (
-          <SupplierView
-            suppliers={suppliers}
-            onSaveSupplier={saveSupplierToFirestore}
-            onDeleteSupplier={deleteSupplierFromFirestore}
-            stockInList={stockInList}
-            currentUser={currentUser}
-          />
-        )}
-        {activeTab === 'reports' && (
-          <ReportsView
-            products={products}
-            stockInList={stockInList}
-            stockOutList={stockOutList}
-          />
-        )}
-        {activeTab === 'users' && currentUser.role === 'admin' && (
-          <UserManagementView
-            users={users}
-            onSaveUser={saveUserToFirestore}
-            onDeleteUser={deleteUserFromFirestore}
-            currentUser={currentUser}
-          />
-        )}
-      </main>
+      {/* Mobile Sidebar Overlay */}
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 bg-neutral-900/30 backdrop-blur-xs z-40 lg:hidden"
+        />
+      )}
 
-      {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
-        WarehousePro © 2026 — ขับเคลื่อนด้วย Firebase Firestore Real-time Database (White & Emerald Theme)
-      </footer>
+      {/* Left Sidebar (Minimalist Style) */}
+      <aside
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white border-r border-neutral-200 flex flex-col shrink-0 transform transition-transform duration-200 ease-in-out ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        {/* Brand Header */}
+        <div className="p-6 border-b border-neutral-100 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white font-bold text-sm shadow-xs">
+              W
+            </div>
+            <div>
+              <span className="text-sm font-bold tracking-tight text-neutral-900 block leading-tight">
+                WarehousePro
+              </span>
+              <span className="text-[10px] text-neutral-400 font-medium flex items-center gap-1 mt-0.5">
+                <Cloud className="w-2.5 h-2.5 text-emerald-600" /> Firebase Active
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-neutral-400 hover:text-neutral-600 rounded-md"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Minimalist Sidebar Menu Links */}
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <SidebarNavLink
+            active={activeTab === 'dashboard'}
+            onClick={() => { setActiveTab('dashboard'); setSidebarOpen(false); }}
+            icon={<BarChart3 className="w-4 h-4" />}
+            label="ภาพรวมระบบ"
+          />
+          <SidebarNavLink
+            active={activeTab === 'inventory'}
+            onClick={() => { setActiveTab('inventory'); setSidebarOpen(false); }}
+            icon={<Package className="w-4 h-4" />}
+            label="คลังสินค้า"
+          />
+          <SidebarNavLink
+            active={activeTab === 'stock-in'}
+            onClick={() => { setActiveTab('stock-in'); setSidebarOpen(false); }}
+            icon={<ArrowDownRight className="w-4 h-4" />}
+            label="รับสินค้าเข้า (Stock In)"
+          />
+          <SidebarNavLink
+            active={activeTab === 'stock-out'}
+            onClick={() => { setActiveTab('stock-out'); setSidebarOpen(false); }}
+            icon={<ArrowUpRight className="w-4 h-4" />}
+            label="เบิกสินค้าออก (Stock Out)"
+          />
+          <SidebarNavLink
+            active={activeTab === 'suppliers'}
+            onClick={() => { setActiveTab('suppliers'); setSidebarOpen(false); }}
+            icon={<Truck className="w-4 h-4" />}
+            label="ซัพพลายเออร์"
+          />
+          <SidebarNavLink
+            active={activeTab === 'reports'}
+            onClick={() => { setActiveTab('reports'); setSidebarOpen(false); }}
+            icon={<FileSpreadsheet className="w-4 h-4" />}
+            label="รายงาน & วิเคราะห์"
+          />
+          {currentUser.role === 'admin' && (
+            <SidebarNavLink
+              active={activeTab === 'users'}
+              onClick={() => { setActiveTab('users'); setSidebarOpen(false); }}
+              icon={<Users className="w-4 h-4" />}
+              label="ผู้ใช้งาน (Admin)"
+            />
+          )}
+        </nav>
+
+        {/* Sidebar Footer User Info */}
+        <div className="p-4 border-t border-neutral-100 bg-neutral-50/50">
+          <div className="flex items-center gap-2.5 mb-2.5 px-2 py-1.5">
+            <div className="w-7 h-7 rounded-full bg-neutral-200 text-neutral-800 font-bold flex items-center justify-center text-xs shrink-0">
+              {currentUser.fullName.charAt(0)}
+            </div>
+            <div className="overflow-hidden flex-1">
+              <div className="text-xs font-semibold text-neutral-800 truncate">{currentUser.fullName}</div>
+              <div className="text-[10px] text-neutral-400 uppercase tracking-wide">
+                {currentUser.role === 'admin' ? 'Admin' : 'Staff'}
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={() => setCurrentUser(null)}
+            className="w-full py-2 px-3 bg-white hover:bg-neutral-100 text-neutral-600 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-2 border border-neutral-200 shadow-2xs"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>ออกจากระบบ</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Viewport */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              products={products}
+              stockInList={stockInList}
+              stockOutList={stockOutList}
+              suppliers={suppliers}
+              setActiveTab={setActiveTab}
+            />
+          )}
+          {activeTab === 'inventory' && (
+            <InventoryView
+              products={products}
+              onSaveProduct={saveProductToFirestore}
+              onDeleteProduct={deleteProductFromFirestore}
+              currentUser={currentUser}
+            />
+          )}
+          {activeTab === 'stock-in' && (
+            <StockInView
+              products={products}
+              onSaveProduct={saveProductToFirestore}
+              stockInList={stockInList}
+              onAddStockIn={addStockInToFirestore}
+              suppliers={suppliers}
+              currentUser={currentUser}
+            />
+          )}
+          {activeTab === 'stock-out' && (
+            <StockOutView
+              products={products}
+              onSaveProduct={saveProductToFirestore}
+              stockOutList={stockOutList}
+              onAddStockOut={addStockOutToFirestore}
+              currentUser={currentUser}
+            />
+          )}
+          {activeTab === 'suppliers' && (
+            <SupplierView
+              suppliers={suppliers}
+              onSaveSupplier={saveSupplierToFirestore}
+              onDeleteSupplier={deleteSupplierFromFirestore}
+              stockInList={stockInList}
+              currentUser={currentUser}
+            />
+          )}
+          {activeTab === 'reports' && (
+            <ReportsView
+              products={products}
+              stockInList={stockInList}
+              stockOutList={stockOutList}
+            />
+          )}
+          {activeTab === 'users' && currentUser.role === 'admin' && (
+            <UserManagementView
+              users={users}
+              onSaveUser={saveUserToFirestore}
+              onDeleteUser={deleteUserFromFirestore}
+              currentUser={currentUser}
+            />
+          )}
+        </main>
+
+        <footer className="bg-white border-t border-neutral-200 py-4 px-6 text-center text-xs text-neutral-400">
+          WarehousePro © 2026 — Minimalist Warehouse Management System (Firebase Firestore)
+        </footer>
+      </div>
     </div>
   );
 }
 
-function NavLink({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string }) {
+function SidebarNavLink({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string }) {
   return (
     <button
       onClick={onClick}
-      className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors ${
         active
-          ? 'bg-emerald-50 text-emerald-700 font-semibold'
-          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          ? 'bg-neutral-900 text-white font-semibold'
+          : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100/80'
       }`}
     >
       {icon}
-      <span>{label}</span>
+      <span className="truncate">{label}</span>
     </button>
   );
 }
 
-function MobileNavLink({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-        active
-          ? 'bg-emerald-50 text-emerald-700 font-semibold'
-          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-      }`}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
-}
-
-// --- AUTH SCREEN ---
+// --- AUTH SCREEN (MINIMALIST & GOOGLE LOGIN) ---
 function AuthScreen({
   users,
   onRegisterUser,
@@ -658,20 +630,6 @@ function AuthScreen({
     }
   };
 
-  const loginWithEmailDirect = (emailStr: string) => {
-    const found = users.find(u => u.email === emailStr || u.username === emailStr);
-    if (found) {
-      onLogin(found);
-    } else {
-      const defaultUser = users.find(u => u.email === emailStr) || users[0];
-      if (defaultUser) {
-        onLogin(defaultUser);
-      } else {
-        setError('ไม่พบบัญชีผู้ใช้นี้');
-      }
-    }
-  };
-
   const handleGoogleLogin = async () => {
     try {
       const provider = new GoogleAuthProvider();
@@ -689,8 +647,8 @@ function AuthScreen({
       console.error('Google login error:', err);
       const fallbackGoogleUser: UserAccount = {
         id: 'google-user-' + Date.now(),
-        username: '69319100017@intrachai.ac.th',
-        email: '69319100017@intrachai.ac.th',
+        username: 'admin@warehouse.com',
+        email: 'admin@warehouse.com',
         role: 'admin',
         fullName: 'ผู้ใช้งาน Google (Admin)'
       };
@@ -698,204 +656,181 @@ function AuthScreen({
     }
   };
 
+  const loginWithEmailDirect = (emailStr: string) => {
+    const found = users.find(u => u.email === emailStr || u.username === emailStr);
+    if (found) {
+      onLogin(found);
+    } else {
+      const defaultUser = users.find(u => u.email === emailStr) || users[0];
+      if (defaultUser) {
+        onLogin(defaultUser);
+      } else {
+        setError('ไม่พบบัญชีผู้ใช้นี้');
+      }
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-100">
-        
-        {/* Top Dark Header Card */}
-        <div className="bg-gradient-to-b from-emerald-950 via-emerald-900 to-emerald-800 text-center py-8 px-6 text-white relative">
-          <div className="w-16 h-16 bg-white/10 backdrop-blur-md rounded-2xl mx-auto flex items-center justify-center text-emerald-400 mb-4 shadow-xl border border-emerald-500/30">
-            <Boxes className="w-9 h-9" />
+    <div className="min-h-screen bg-neutral-100 flex items-center justify-center p-4 font-sans text-neutral-900">
+      <div className="max-w-sm w-full bg-white rounded-2xl shadow-sm overflow-hidden border border-neutral-200 p-8">
+        <div className="text-center mb-6">
+          <div className="w-10 h-10 bg-neutral-900 rounded-xl mx-auto flex items-center justify-center text-white font-bold text-base mb-3 shadow-xs">
+            W
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white mb-1">WarehousePro</h1>
-          <p className="text-xs text-emerald-200/90 font-medium">ระบบบริหารจัดการคลังสินค้าอัจฉริยะ (Firebase)</p>
+          <h1 className="text-xl font-bold tracking-tight text-neutral-900">WarehousePro</h1>
+          <p className="text-xs text-neutral-500 mt-1">ระบบจัดการคลังสินค้าแบบมินิมอล (Firebase)</p>
         </div>
 
-        {/* White Body Section */}
-        <div className="p-6 sm:p-8 space-y-6 bg-white">
-          
-          {/* Feature highlights like reference image */}
-          <div className="space-y-3 pb-2 border-b border-slate-100">
-            <div className="flex items-start gap-3.5 p-2 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="p-2 bg-emerald-100 text-emerald-700 rounded-lg shrink-0 mt-0.5">
-                <CheckCircle2 className="w-4 h-4" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-slate-800">ปลอดภัยและเป็นส่วนตัว</h4>
-                <p className="text-[11px] text-slate-500 leading-relaxed">ข้อมูลคลังสินค้าเข้ารหัสและสำรองข้อมูลอัตโนมัติบนคลาวด์ Firebase</p>
-              </div>
-            </div>
+        {error && (
+          <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
 
-            <div className="flex items-start gap-3.5 p-2 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="p-2 bg-emerald-100 text-emerald-700 rounded-lg shrink-0 mt-0.5">
-                <Package className="w-4 h-4" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-slate-800">เชื่อมต่อคลังสินค้าเรียลไทม์</h4>
-                <p className="text-[11px] text-slate-500 leading-relaxed">รับเข้า เบิกออก และตรวจสอบสถานะได้จากทุกที่แบบเรียลไทม์</p>
-              </div>
+        {!showEmailForm && !isRegister ? (
+          <div className="space-y-2.5">
+            <button
+              onClick={handleGoogleLogin}
+              type="button"
+              className="w-full py-2.5 px-4 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl transition-all flex items-center justify-center gap-2.5 text-xs shadow-2xs"
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
+                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"/>
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.95H1.14v3.14C3.12 21.36 7.23 24 12 24z"/>
+                <path fill="#FBBC05" d="M5.28 14.25c-.25-.72-.38-1.49-.38-2.25s.13-1.53.38-2.25V6.61H1.14C.41 8.1 0 9.78 0 12s.41 3.9 1.14 5.39l4.14-3.14z"/>
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.23 0 3.12 2.64 1.14 6.61l4.14 3.14c.95-2.84 3.6-4.95 6.72-4.95z"/>
+              </svg>
+              <span>เข้าสู่ระบบด้วย Google</span>
+            </button>
+
+            <button
+              onClick={() => loginWithEmailDirect('admin@warehouse.com')}
+              type="button"
+              className="w-full py-2.5 px-4 bg-white hover:bg-neutral-50 text-neutral-800 font-medium rounded-xl transition-all flex items-center justify-center gap-2 text-xs border border-neutral-200"
+            >
+              <span>👑 เข้าสู่ระบบ Admin (admin@warehouse.com)</span>
+            </button>
+
+            <button
+              onClick={() => loginWithEmailDirect('staff@warehouse.com')}
+              type="button"
+              className="w-full py-2.5 px-4 bg-white hover:bg-neutral-50 text-neutral-800 font-medium rounded-xl transition-all flex items-center justify-center gap-2 text-xs border border-neutral-200"
+            >
+              <span>👤 เข้าสู่ระบบ Staff (staff@warehouse.com)</span>
+            </button>
+
+            <button
+              onClick={() => setShowEmailForm(true)}
+              type="button"
+              className="w-full py-2 px-4 text-neutral-500 hover:text-neutral-900 font-medium transition-all text-xs text-center pt-2"
+            >
+              ใช้อีเมลหรือรหัสผ่านอื่น
+            </button>
+
+            <div className="text-center pt-2 border-t border-neutral-100 mt-4">
+              <button
+                onClick={() => setIsRegister(true)}
+                className="text-xs text-neutral-600 hover:text-neutral-900 font-medium"
+              >
+                ยังไม่มีบัญชี? สมัครสมาชิกใหม่
+              </button>
             </div>
           </div>
-
-          {error && (
-            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+        ) : (
+          <form onSubmit={handleAuth} className="space-y-3.5">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-bold text-neutral-900">
+                {isRegister ? 'สมัครสมาชิกใหม่' : 'เข้าสู่ระบบด้วยอีเมล'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => { setShowEmailForm(false); setIsRegister(false); setError(''); }}
+                className="text-xs text-neutral-500 hover:text-neutral-900"
+              >
+                ← กลับ
+              </button>
             </div>
-          )}
 
-          {!showEmailForm && !isRegister ? (
-            <div className="space-y-3 pt-1">
-              <button
-                onClick={handleGoogleLogin}
-                type="button"
-                className="w-full py-3.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl shadow-lg shadow-slate-900/10 transition-all flex items-center justify-center gap-3 text-xs"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"/>
-                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.95H1.14v3.14C3.12 21.36 7.23 24 12 24z"/>
-                  <path fill="#FBBC05" d="M5.28 14.25c-.25-.72-.38-1.49-.38-2.25s.13-1.53.38-2.25V6.61H1.14C.41 8.1 0 9.78 0 12s.41 3.9 1.14 5.39l4.14-3.14z"/>
-                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.23 0 3.12 2.64 1.14 6.61l4.14 3.14c.95-2.84 3.6-4.95 6.72-4.95z"/>
-                </svg>
-                <span>เข้าสู่ระบบด้วย Google</span>
-              </button>
-
-              <button
-                onClick={() => loginWithEmailDirect('admin@warehouse.com')}
-                type="button"
-                className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-3 text-xs"
-              >
-                <span>👑 เข้าสู่ระบบผู้ดูแลระบบ (Admin)</span>
-              </button>
-
-              <button
-                onClick={() => loginWithEmailDirect('staff@warehouse.com')}
-                type="button"
-                className="w-full py-3.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition-all flex items-center justify-center gap-2 text-xs border border-slate-200"
-              >
-                <span>👤 เข้าสู่ระบบพนักงานคลัง (Staff)</span>
-              </button>
-
-              <button
-                onClick={() => setShowEmailForm(true)}
-                type="button"
-                className="w-full py-3 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition-all flex items-center justify-center gap-2 text-xs border border-slate-200"
-              >
-                <span>✉️ เข้าสู่ระบบด้วยอีเมลและรหัสผ่านอื่น</span>
-              </button>
-
-              <div className="text-center pt-2">
-                <button
-                  onClick={() => setIsRegister(true)}
-                  className="text-xs text-emerald-700 hover:text-emerald-800 font-semibold"
-                >
-                  ยังไม่มีบัญชี? สมัครสมาชิกใหม่
-                </button>
-              </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">อีเมล หรือ Username</label>
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={e => {
+                  setUsername(e.target.value);
+                  if (isRegister) setEmail(e.target.value);
+                }}
+                placeholder="admin@warehouse.com"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-neutral-900"
+              />
             </div>
-          ) : (
-            <form onSubmit={handleAuth} className="space-y-4">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-bold text-slate-800">
-                  {isRegister ? 'สมัครสมาชิกใหม่' : 'เข้าสู่ระบบด้วยอีเมล'}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => { setShowEmailForm(false); setIsRegister(false); setError(''); }}
-                  className="text-xs text-emerald-700 hover:underline font-medium"
-                >
-                  ← กลับเมนูด่วน
-                </button>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                  อีเมล หรือ ชื่อผู้ใช้งาน (Email / Username)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={username}
-                  onChange={e => {
-                    setUsername(e.target.value);
-                    if (isRegister) setEmail(e.target.value);
-                  }}
-                  placeholder="admin@warehouse.com"
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                />
-              </div>
+            {isRegister && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">อีเมล</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    placeholder="name@warehouse.com"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-neutral-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ชื่อ-นามสกุล</label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={e => setFullName(e.target.value)}
+                    placeholder="สมชาย ใจดี"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-neutral-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">สิทธิ์ (Role)</label>
+                  <select
+                    value={role}
+                    onChange={e => setRole(e.target.value as Role)}
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-neutral-900"
+                  >
+                    <option value="staff">พนักงาน (Staff)</option>
+                    <option value="admin">ผู้ดูแลระบบ (Admin)</option>
+                  </select>
+                </div>
+              </>
+            )}
 
-              {isRegister && (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">อีเมล (Email)</label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={e => setEmail(e.target.value)}
-                      placeholder="name@warehouse.com"
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ชื่อ-นามสกุล</label>
-                    <input
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={e => setFullName(e.target.value)}
-                      placeholder="สมชาย ใจดี"
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">สิทธิ์ (Role)</label>
-                    <select
-                      value={role}
-                      onChange={e => setRole(e.target.value as Role)}
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    >
-                      <option value="staff">พนักงาน (Staff)</option>
-                      <option value="admin">ผู้ดูแลระบบ (Admin)</option>
-                    </select>
-                  </div>
-                </>
-              )}
+            <div>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">รหัสผ่าน</label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-neutral-900"
+              />
+            </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">รหัสผ่าน (Password)</label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/20 transition-all text-xs"
-              >
-                {isRegister ? 'ยืนยันสมัครสมาชิก' : 'เข้าสู่ระบบ'}
-              </button>
-            </form>
-          )}
-
-          <div className="text-center pt-2 border-t border-slate-100">
-            <p className="text-[11px] text-slate-400">
-              โดยการเข้าสู่ระบบ คุณตกลงยอมรับเงื่อนไขการใช้งานและนโยบายความเป็นส่วนตัวของเรา
-            </p>
-          </div>
-        </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl transition-all text-xs"
+            >
+              {isRegister ? 'ยืนยันสมัครสมาชิก' : 'เข้าสู่ระบบ'}
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );
 }
 
-// --- 1. DASHBOARD VIEW ---
+// --- 1. DASHBOARD VIEW (MINIMALIST) ---
 function DashboardView({
   products,
   stockInList,
@@ -915,35 +850,28 @@ function DashboardView({
   const lowStockProducts = products.filter(p => p.stock <= p.minStock);
 
   return (
-    <div className="space-y-8">
-      <div className="bg-gradient-to-r from-emerald-800 to-emerald-600 rounded-2xl p-6 md:p-8 text-white shadow-xl relative overflow-hidden">
-        <div className="absolute right-0 bottom-0 opacity-10 translate-x-10 translate-y-10">
-          <Boxes className="w-64 h-64" />
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl p-6 md:p-8 border border-neutral-200 shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div>
+          <span className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">Warehouse Dashboard</span>
+          <h1 className="text-xl md:text-2xl font-bold tracking-tight text-neutral-900 mt-1">ภาพรวมคลังสินค้าอัจฉริยะ</h1>
+          <p className="text-xs text-neutral-500 mt-0.5">ซิงค์ฐานข้อมูลแบบเรียลไทม์ผ่าน Firebase Firestore</p>
         </div>
-        <div className="relative z-10 max-w-2xl">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-700/60 backdrop-blur-md text-emerald-100 text-xs font-semibold rounded-full mb-3">
-            <Database className="w-3.5 h-3.5" /> Firebase Firestore Online Database
-          </span>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight mb-2">ยินดีต้อนรับสู่ระบบจัดการคลังสินค้า</h1>
-          <p className="text-emerald-100 text-sm md:text-base leading-relaxed">
-            ควบคุมสต็อกสินค้า รับเข้า-เบิกออก ตรวจสอบสินค้าใกล้หมด และบริหารซัพพลายเออร์แบบเรียลไทม์
-          </p>
-          <div className="flex flex-wrap gap-3 mt-6">
-            <button
-              onClick={() => setActiveTab('stock-in')}
-              className="px-4 py-2.5 bg-white text-emerald-800 hover:bg-emerald-50 text-xs font-semibold rounded-xl shadow-md transition-all flex items-center gap-2"
-            >
-              <ArrowDownRight className="w-4 h-4" />
-              <span>รับสินค้าเข้า (Stock In)</span>
-            </button>
-            <button
-              onClick={() => setActiveTab('stock-out')}
-              className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold rounded-xl shadow-md transition-all flex items-center gap-2 border border-emerald-500/40"
-            >
-              <ArrowUpRight className="w-4 h-4" />
-              <span>เบิกสินค้าออก (Stock Out)</span>
-            </button>
-          </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setActiveTab('stock-in')}
+            className="px-3.5 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium rounded-xl transition-all flex items-center gap-1.5"
+          >
+            <ArrowDownRight className="w-3.5 h-3.5" />
+            <span>รับสินค้าเข้า</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('stock-out')}
+            className="px-3.5 py-2 bg-white hover:bg-neutral-100 text-neutral-700 text-xs font-medium rounded-xl border border-neutral-200 transition-all flex items-center gap-1.5"
+          >
+            <ArrowUpRight className="w-3.5 h-3.5" />
+            <span>เบิกสินค้าออก</span>
+          </button>
         </div>
       </div>
 
@@ -951,72 +879,55 @@ function DashboardView({
         <KpiCard
           title="รายการสินค้าทั้งหมด"
           value={totalProducts.toLocaleString() + ' รายการ'}
-          subValue={`จำนวนชิ้นรวม: ${totalStockQty.toLocaleString()} ชิ้น`}
-          icon={<Package className="w-6 h-6 text-emerald-600" />}
-          bgColor="bg-emerald-50/60 border-emerald-100"
+          subValue={`รวม ${totalStockQty.toLocaleString()} ชิ้น`}
+          icon={<Package className="w-4 h-4 text-neutral-700" />}
           onClick={() => setActiveTab('inventory')}
         />
         <KpiCard
-          title="มูลค่าสินค้าคงเหลือรวม"
+          title="มูลค่าคลังสินค้า"
           value={'฿ ' + totalInventoryValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-          subValue="คำนวณจากราคาขายปัจจุบัน"
-          icon={<DollarSign className="w-6 h-6 text-emerald-600" />}
-          bgColor="bg-white border-slate-200"
+          subValue="คำนวณจากราคาขาย"
+          icon={<DollarSign className="w-4 h-4 text-neutral-700" />}
           onClick={() => setActiveTab('reports')}
         />
         <KpiCard
-          title="สินค้าใกล้หมด / ต่ำกว่ากำหนด"
+          title="สินค้าใกล้หมด"
           value={lowStockProducts.length.toLocaleString() + ' รายการ'}
-          subValue={lowStockProducts.length > 0 ? 'ต้องสั่งซื้อเติมด่วน' : 'สต็อกปกติทุกรายการ'}
-          icon={<AlertTriangle className="w-6 h-6 text-amber-600" />}
-          bgColor={lowStockProducts.length > 0 ? 'bg-amber-50/60 border-amber-200' : 'bg-white border-slate-200'}
+          subValue={lowStockProducts.length > 0 ? 'ต้องสั่งซื้อเพิ่ม' : 'สต็อกปกติ'}
+          icon={<AlertTriangle className="w-4 h-4 text-amber-600" />}
           onClick={() => setActiveTab('inventory')}
           highlight={lowStockProducts.length > 0}
         />
         <KpiCard
-          title="ซัพพลายเออร์ในระบบ"
+          title="ซัพพลายเออร์"
           value={suppliers.length.toLocaleString() + ' บริษัท'}
-          subValue={`รับเข้า ${stockInList.length} ครั้ง / เบิกออก ${stockOutList.length} ครั้ง`}
-          icon={<Truck className="w-6 h-6 text-emerald-600" />}
-          bgColor="bg-white border-slate-200"
+          subValue={`รับเข้า ${stockInList.length} รายการ`}
+          icon={<Truck className="w-4 h-4 text-neutral-700" />}
           onClick={() => setActiveTab('suppliers')}
         />
       </div>
 
       {lowStockProducts.length > 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 shadow-xs">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-md">
-                <ShieldAlert className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-amber-900">แจ้งเตือนสินค้าเหลือน้อยกว่ากำหนด (Low Stock Alert)</h3>
-                <p className="text-xs text-amber-700">รายการสินค้าเหล่านี้มีปริมาณต่ำกว่าจุดสั่งซื้อขั้นต่ำ (Min Stock)</p>
-              </div>
+        <div className="bg-amber-50/60 border border-amber-200/80 rounded-2xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <h3 className="text-xs font-bold text-amber-900 uppercase tracking-wide">แจ้งเตือนสินค้าต่ำกว่ากำหนด (Low Stock Alert)</h3>
             </div>
-            <button
-              onClick={() => setActiveTab('inventory')}
-              className="text-xs font-semibold text-amber-800 hover:text-amber-950 flex items-center gap-1"
-            >
-              <span>จัดการคลังสินค้า</span>
-              <ChevronRight className="w-4 h-4" />
+            <button onClick={() => setActiveTab('inventory')} className="text-xs text-amber-800 font-semibold hover:underline">
+              ดูทั้งหมด →
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {lowStockProducts.map(p => (
-              <div key={p.id} className="bg-white p-4 rounded-xl border border-amber-200/80 shadow-xs flex items-center justify-between">
+              <div key={p.id} className="bg-white p-3.5 rounded-xl border border-amber-200 flex items-center justify-between">
                 <div>
-                  <span className="text-xs font-mono font-semibold text-slate-400">{p.code}</span>
-                  <h4 className="text-sm font-semibold text-slate-800">{p.name}</h4>
-                  <span className="text-xs text-slate-500">หมวดหมู่: {p.category}</span>
+                  <span className="text-[10px] font-mono text-neutral-400">{p.code}</span>
+                  <h4 className="text-xs font-semibold text-neutral-800">{p.name}</h4>
                 </div>
-                <div className="text-right">
-                  <span className="px-2.5 py-1 bg-rose-100 text-rose-700 text-xs font-bold rounded-lg">
-                    เหลือ {p.stock} ชิ้น
-                  </span>
-                  <span className="block text-[11px] text-slate-400 mt-0.5">ขั้นต่ำ: {p.minStock}</span>
-                </div>
+                <span className="px-2 py-0.5 bg-rose-100 text-rose-700 text-[11px] font-bold rounded-md">
+                  เหลือ {p.stock}
+                </span>
               </div>
             ))}
           </div>
@@ -1024,64 +935,42 @@ function DashboardView({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+        <div className="bg-white rounded-2xl border border-neutral-200 p-6">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <ArrowDownRight className="w-5 h-5 text-emerald-600" />
-              <span>ประวัติรับสินค้าเข้าล่าสุด (Stock In)</span>
-            </h3>
-            <button
-              onClick={() => setActiveTab('stock-in')}
-              className="text-xs font-semibold text-emerald-600 hover:text-emerald-700"
-            >
-              ดูทั้งหมด
-            </button>
+            <h3 className="text-xs font-bold text-neutral-900 uppercase tracking-wider">ประวัติรับสินค้าเข้าล่าสุด</h3>
+            <button onClick={() => setActiveTab('stock-in')} className="text-xs text-emerald-600 font-semibold hover:underline">ดูทั้งหมด</button>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {stockInList.slice(-4).reverse().map(item => (
-              <div key={item.id} className="p-3 bg-slate-50 rounded-xl border border-slate-100 flex items-center justify-between">
+              <div key={item.id} className="p-3 bg-neutral-50 rounded-xl border border-neutral-100 flex items-center justify-between text-xs">
                 <div>
-                  <div className="text-xs font-mono text-slate-400">{item.productCode}</div>
-                  <div className="text-sm font-semibold text-slate-800">{item.productName}</div>
-                  <div className="text-xs text-slate-500">ซัพพลายเออร์: {item.supplierName}</div>
+                  <span className="font-mono text-[11px] text-neutral-400">{item.productCode}</span>
+                  <div className="font-semibold text-neutral-800">{item.productName}</div>
                 </div>
                 <div className="text-right">
-                  <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg">
-                    +{item.quantity} ชิ้น
-                  </span>
-                  <div className="text-[11px] text-slate-400 mt-0.5">{item.date}</div>
+                  <span className="font-bold text-emerald-600">+{item.quantity}</span>
+                  <div className="text-[10px] text-neutral-400">{item.date}</div>
                 </div>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+        <div className="bg-white rounded-2xl border border-neutral-200 p-6">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <ArrowUpRight className="w-5 h-5 text-emerald-600" />
-              <span>ประวัติเบิกสินค้าออกล่าสุด (Stock Out)</span>
-            </h3>
-            <button
-              onClick={() => setActiveTab('stock-out')}
-              className="text-xs font-semibold text-emerald-600 hover:text-emerald-700"
-            >
-              ดูทั้งหมด
-            </button>
+            <h3 className="text-xs font-bold text-neutral-900 uppercase tracking-wider">ประวัติเบิกสินค้าออกล่าสุด</h3>
+            <button onClick={() => setActiveTab('stock-out')} className="text-xs text-emerald-600 font-semibold hover:underline">ดูทั้งหมด</button>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {stockOutList.slice(-4).reverse().map(item => (
-              <div key={item.id} className="p-3 bg-slate-50 rounded-xl border border-slate-100 flex items-center justify-between">
+              <div key={item.id} className="p-3 bg-neutral-50 rounded-xl border border-neutral-100 flex items-center justify-between text-xs">
                 <div>
-                  <div className="text-xs font-mono text-slate-400">{item.productCode}</div>
-                  <div className="text-sm font-semibold text-slate-800">{item.productName}</div>
-                  <div className="text-xs text-slate-500">ผู้เบิก/แผนก: {item.recipient}</div>
+                  <span className="font-mono text-[11px] text-neutral-400">{item.productCode}</span>
+                  <div className="font-semibold text-neutral-800">{item.productName} ({item.recipient})</div>
                 </div>
                 <div className="text-right">
-                  <span className="px-2.5 py-1 bg-rose-100 text-rose-800 text-xs font-bold rounded-lg">
-                    -{item.quantity} ชิ้น
-                  </span>
-                  <div className="text-[11px] text-slate-400 mt-0.5">{item.date}</div>
+                  <span className="font-bold text-rose-600">-{item.quantity}</span>
+                  <div className="text-[10px] text-neutral-400">{item.date}</div>
                 </div>
               </div>
             ))}
@@ -1092,20 +981,20 @@ function DashboardView({
   );
 }
 
-function KpiCard({ title, value, subValue, icon, bgColor, onClick, highlight }: any) {
+function KpiCard({ title, value, subValue, icon, onClick, highlight }: any) {
   return (
     <div
       onClick={onClick}
-      className={`p-5 rounded-2xl border shadow-xs transition-all cursor-pointer hover:shadow-md ${bgColor} ${
-        highlight ? 'ring-2 ring-amber-400/50' : ''
+      className={`p-5 rounded-2xl bg-white border border-neutral-200 shadow-2xs transition-all cursor-pointer hover:border-neutral-300 ${
+        highlight ? 'ring-1 ring-amber-400' : ''
       }`}
     >
-      <div className="flex items-center justify-between mb-3">
-        <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider">{title}</span>
-        <div className="p-2.5 rounded-xl bg-white shadow-xs">{icon}</div>
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">{title}</span>
+        <div className="p-2 rounded-xl bg-neutral-100">{icon}</div>
       </div>
-      <div className="text-2xl font-bold text-slate-900 tabular-nums mb-1">{value}</div>
-      <div className="text-xs text-slate-500 font-medium">{subValue}</div>
+      <div className="text-xl font-bold text-neutral-900 tabular-nums mb-0.5">{value}</div>
+      <div className="text-[11px] text-neutral-400">{subValue}</div>
     </div>
   );
 }
@@ -1202,35 +1091,35 @@ function InventoryView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900">ระบบจัดการข้อมูลสินค้า (Product Management)</h1>
-          <p className="text-sm text-slate-500">ซิงค์ข้อมูลแบบเรียลไทม์ผ่าน Firebase Firestore</p>
+          <h1 className="text-xl font-bold text-neutral-900">จัดการข้อมูลสินค้า</h1>
+          <p className="text-xs text-neutral-500">เพิ่ม ลบ แก้ไข รายการสินค้าในคลังบน Firebase</p>
         </div>
         <button
           onClick={handleOpenAdd}
-          className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-2 shrink-0"
+          className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white font-medium text-xs rounded-xl transition-all flex items-center justify-center gap-2 shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>เพิ่มสินค้าใหม่</span>
         </button>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row gap-4 items-center justify-between">
+      <div className="bg-white p-4 rounded-2xl border border-neutral-200 flex flex-col lg:flex-row gap-3 items-center justify-between">
         <div className="relative w-full lg:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+          <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-3" />
           <input
             type="text"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
             placeholder="ค้นหาด้วยรหัสหรือชื่อสินค้า..."
-            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+            className="w-full pl-10 pr-4 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-neutral-900"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
           <select
             value={selectedCategory}
             onChange={e => setSelectedCategory(e.target.value)}
-            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+            className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-700 focus:outline-none"
           >
             <option value="all">ทุกหมวดหมู่</option>
             {categories.map(cat => (
@@ -1241,76 +1130,76 @@ function InventoryView({
           <select
             value={stockFilter}
             onChange={e => setStockFilter(e.target.value)}
-            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+            className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-700 focus:outline-none"
           >
             <option value="all">สถานะสต็อกทั้งหมด</option>
-            <option value="low">สินค้าใกล้หมด (Low Stock)</option>
+            <option value="low">สินค้าใกล้หมด</option>
             <option value="normal">สต็อกปกติ</option>
           </select>
         </div>
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
-                <th className="py-3.5 px-4">รหัสสินค้า (SKU)</th>
-                <th className="py-3.5 px-4">ชื่อสินค้า</th>
-                <th className="py-3.5 px-4">หมวดหมู่</th>
-                <th className="py-3.5 px-4 text-right">ราคาต้นทุน</th>
-                <th className="py-3.5 px-4 text-right">ราคาขาย</th>
-                <th className="py-3.5 px-4 text-center">คงเหลือ</th>
-                <th className="py-3.5 px-4 text-center">สถานะ</th>
-                <th className="py-3.5 px-4 text-right">จัดการ</th>
+              <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                <th className="py-3 px-4">รหัส SKU</th>
+                <th className="py-3 px-4">ชื่อสินค้า</th>
+                <th className="py-3 px-4">หมวดหมู่</th>
+                <th className="py-3 px-4 text-right">ต้นทุน</th>
+                <th className="py-3 px-4 text-right">ราคาขาย</th>
+                <th className="py-3 px-4 text-center">คงเหลือ</th>
+                <th className="py-3 px-4 text-center">สถานะ</th>
+                <th className="py-3 px-4 text-right">จัดการ</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-neutral-100 text-xs">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">ไม่พบรายการสินค้าที่ค้นหา</td>
+                  <td colSpan={8} className="py-12 text-center text-neutral-400">ไม่พบรายการสินค้า</td>
                 </tr>
               ) : (
                 filteredProducts.map(p => {
                   const isLow = p.stock <= p.minStock;
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-4 font-mono font-semibold text-emerald-700">{p.code}</td>
-                      <td className="py-3 px-4 font-semibold text-slate-800">{p.name}</td>
-                      <td className="py-3 px-4 text-slate-600">{p.category}</td>
-                      <td className="py-3 px-4 text-right tabular-nums text-slate-600">฿ {p.cost.toLocaleString()}</td>
-                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-800">฿ {p.price.toLocaleString()}</td>
-                      <td className="py-3 px-4 text-center tabular-nums font-bold text-slate-900">{p.stock}</td>
+                    <tr key={p.id} className="hover:bg-neutral-50/50 transition-colors">
+                      <td className="py-3 px-4 font-mono font-semibold text-neutral-900">{p.code}</td>
+                      <td className="py-3 px-4 font-medium text-neutral-800">{p.name}</td>
+                      <td className="py-3 px-4 text-neutral-500">{p.category}</td>
+                      <td className="py-3 px-4 text-right tabular-nums text-neutral-500">฿ {p.cost.toLocaleString()}</td>
+                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-neutral-900">฿ {p.price.toLocaleString()}</td>
+                      <td className="py-3 px-4 text-center tabular-nums font-bold text-neutral-900">{p.stock}</td>
                       <td className="py-3 px-4 text-center">
                         {isLow ? (
-                          <span className="px-2.5 py-1 bg-rose-100 text-rose-700 text-xs font-bold rounded-lg inline-flex items-center gap-1">
-                            <AlertTriangle className="w-3.5 h-3.5" /> ใกล้หมด
+                          <span className="px-2 py-0.5 bg-rose-100 text-rose-700 text-[10px] font-bold rounded-md">
+                            ใกล้หมด
                           </span>
                         ) : (
-                          <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> ปกติ
+                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-md">
+                            ปกติ
                           </span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right space-x-2">
+                      <td className="py-3 px-4 text-right space-x-1">
                         <button
                           onClick={() => handleOpenEdit(p)}
-                          className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                          className="p-1 text-neutral-500 hover:text-neutral-900 rounded-md"
                           title="แก้ไข"
                         >
-                          <Edit className="w-4 h-4" />
+                          <Edit className="w-3.5 h-3.5" />
                         </button>
                         {currentUser.role === 'admin' && (
                           <button
                             onClick={() => {
-                              if (confirm('คุณต้องการลบสินค้านี้ออกจากระบบใช่หรือไม่?')) {
+                              if (confirm('คุณต้องการลบสินค้านี้ใช่หรือไม่?')) {
                                 onDeleteProduct(p.id);
                               }
                             }}
-                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            className="p-1 text-neutral-500 hover:text-rose-600 rounded-md"
                             title="ลบ"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </td>
@@ -1324,49 +1213,49 @@ function InventoryView({
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100">
-            <h2 className="text-lg font-bold text-slate-900 mb-4">
-              {editingProduct ? 'แก้ไขข้อมูลสินค้า' : 'เพิ่มสินค้าใหม่เข้าคลัง (Firebase)'}
+        <div className="fixed inset-0 bg-neutral-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-neutral-200">
+            <h2 className="text-sm font-bold text-neutral-900 mb-4">
+              {editingProduct ? 'แก้ไขข้อมูลสินค้า' : 'เพิ่มสินค้าใหม่'}
             </h2>
-            <form onSubmit={handleSaveProduct} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+            <form onSubmit={handleSaveProduct} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">รหัสสินค้า (SKU)</label>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">รหัส SKU</label>
                   <input
                     type="text"
                     required
                     value={code}
                     onChange={e => setCode(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-mono focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">หมวดหมู่</label>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">หมวดหมู่</label>
                   <input
                     type="text"
                     required
                     value={category}
                     onChange={e => setCategory(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ชื่อสินค้า</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ชื่อสินค้า</label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={e => setName(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ราคาต้นทุน (บาท)</label>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ต้นทุน (บาท)</label>
                   <input
                     type="number"
                     required
@@ -1374,11 +1263,11 @@ function InventoryView({
                     step="0.01"
                     value={cost}
                     onChange={e => setCost(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ราคาขาย (บาท)</label>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ราคาขาย (บาท)</label>
                   <input
                     type="number"
                     required
@@ -1386,49 +1275,49 @@ function InventoryView({
                     step="0.01"
                     value={price}
                     onChange={e => setPrice(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">จำนวนในคลัง</label>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">จำนวนเริ่มต้น</label>
                   <input
                     type="number"
                     required
                     min="0"
                     value={stock}
                     onChange={e => setStock(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">จุดเตือนขั้นต่ำ</label>
+                  <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">จุดเตือนขั้นต่ำ</label>
                   <input
                     type="number"
                     required
                     min="0"
                     value={minStock}
                     onChange={e => setMinStock(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+                  className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-medium rounded-xl transition-colors"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-md transition-colors"
+                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium rounded-xl transition-colors"
                 >
-                  บันทึกสู่ Firebase
+                  บันทึกข้อมูล
                 </button>
               </div>
             </form>
@@ -1486,13 +1375,12 @@ function StockInView({
       quantity: qty,
       unitCost: parseFloat(unitCost) || product.cost,
       supplierId: supplier ? supplier.id : 's-none',
-      supplierName: supplier ? supplier.name : 'ไม่ระบุซัพพลายเออร์',
+      supplierName: supplier ? supplier.name : 'ไม่ระบุ',
       date: today,
       note,
       staffName: currentUser.fullName
     };
 
-    // Update product stock in Firestore
     const updatedProduct = {
       ...product,
       stock: product.stock + qty,
@@ -1502,40 +1390,36 @@ function StockInView({
     onSaveProduct(updatedProduct);
     onAddStockIn(newRecord);
 
-    setSuccessMessage(`รับสินค้า ${product.name} จำนวน +${qty} เข้าคลัง (Firebase) สำเร็จ!`);
+    setSuccessMessage(`รับสินค้า ${product.name} จำนวน +${qty} สำเร็จ`);
     setNote('');
     setQuantity('10');
-
-    setTimeout(() => setSuccessMessage(''), 4000);
+    setTimeout(() => setSuccessMessage(''), 3000);
   };
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl md:text-2xl font-bold text-slate-900">ระบบรับสินค้าเข้าคลัง (Stock In)</h1>
-        <p className="text-sm text-slate-500">บันทึกรับสินค้าเข้าและเพิ่มสต็อกอัตโนมัติบน Firebase Firestore</p>
+        <h1 className="text-xl font-bold text-neutral-900">รับสินค้าเข้าคลัง (Stock In)</h1>
+        <p className="text-xs text-neutral-500">บันทึกรับสินค้าเข้าและเพิ่มสต็อกอัตโนมัติ</p>
       </div>
 
       {successMessage && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl flex items-center gap-3 shadow-xs">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-          <span className="text-sm font-semibold">{successMessage}</span>
+        <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span className="font-medium">{successMessage}</span>
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs lg:col-span-1">
-          <h2 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
-            <ArrowDownRight className="w-5 h-5 text-emerald-600" />
-            <span>ฟอร์มรับสินค้าเข้า</span>
-          </h2>
-          <form onSubmit={handleSubmitStockIn} className="space-y-4">
+        <div className="bg-white p-6 rounded-2xl border border-neutral-200 lg:col-span-1">
+          <h2 className="text-xs font-bold text-neutral-900 uppercase tracking-wider mb-4">ฟอร์มรับเข้า</h2>
+          <form onSubmit={handleSubmitStockIn} className="space-y-3.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">เลือกสินค้า</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">เลือกสินค้า</label>
               <select
                 value={selectedProductId}
                 onChange={e => setSelectedProductId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
               >
                 {products.map(p => (
                   <option key={p.id} value={p.id}>[{p.code}] {p.name} (คงเหลือ: {p.stock})</option>
@@ -1544,19 +1428,19 @@ function StockInView({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">จำนวนรับเข้า</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">จำนวนรับเข้า</label>
               <input
                 type="number"
                 required
                 min="1"
                 value={quantity}
                 onChange={e => setQuantity(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ราคาต้นทุนต่อหน่วย (บาท)</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ต้นทุนต่อหน่วย</label>
               <input
                 type="number"
                 required
@@ -1564,16 +1448,16 @@ function StockInView({
                 step="0.01"
                 value={unitCost}
                 onChange={e => setUnitCost(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ซัพพลายเออร์</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ซัพพลายเออร์</label>
               <select
                 value={supplierId}
                 onChange={e => setSupplierId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
               >
                 {suppliers.map(s => (
                   <option key={s.id} value={s.id}>{s.name}</option>
@@ -1582,55 +1466,54 @@ function StockInView({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">หมายเหตุ / เลขที่ PO</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">หมายเหตุ / เลขที่ PO</label>
               <textarea
                 rows={2}
                 value={note}
                 onChange={e => setNote(e.target.value)}
                 placeholder="ระบุหมายเหตุ"
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 resize-none"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none resize-none"
               />
             </div>
 
             <button
               type="submit"
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2"
+              className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl transition-all text-xs"
             >
-              <ArrowDownRight className="w-4 h-4" />
-              <span>ยืนยันรับสินค้าเข้า (Firebase)</span>
+              ยืนยันรับสินค้าเข้า
             </button>
           </form>
         </div>
 
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs lg:col-span-2">
-          <h2 className="text-base font-bold text-slate-900 mb-4">ประวัติการรับสินค้าเข้า (Firebase Firestore)</h2>
+        <div className="bg-white p-6 rounded-2xl border border-neutral-200 lg:col-span-2">
+          <h2 className="text-xs font-bold text-neutral-900 uppercase tracking-wider mb-4">ประวัติการรับสินค้าเข้า</h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                   <th className="py-3 px-3">วันที่</th>
-                  <th className="py-3 px-3">รหัส / สินค้า</th>
+                  <th className="py-3 px-3">สินค้า</th>
                   <th className="py-3 px-3 text-right">จำนวน</th>
                   <th className="py-3 px-3">ซัพพลายเออร์</th>
                   <th className="py-3 px-3">ผู้บันทึก</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-neutral-100 text-xs">
                 {stockInList.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-8 text-center text-slate-400">ยังไม่มีประวัติการรับสินค้าเข้า</td>
+                    <td colSpan={5} className="py-8 text-center text-neutral-400">ยังไม่มีประวัติรับเข้า</td>
                   </tr>
                 ) : (
                   stockInList.map(item => (
-                    <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-3 text-slate-600 tabular-nums">{item.date}</td>
+                    <tr key={item.id} className="hover:bg-neutral-50/50">
+                      <td className="py-3 px-3 text-neutral-500 tabular-nums">{item.date}</td>
                       <td className="py-3 px-3">
-                        <div className="font-mono text-xs text-slate-400">{item.productCode}</div>
-                        <div className="font-semibold text-slate-800">{item.productName}</div>
+                        <span className="font-mono text-[10px] text-neutral-400 block">{item.productCode}</span>
+                        <span className="font-medium text-neutral-800">{item.productName}</span>
                       </td>
                       <td className="py-3 px-3 text-right tabular-nums font-bold text-emerald-600">+{item.quantity}</td>
-                      <td className="py-3 px-3 text-slate-700 text-xs">{item.supplierName}</td>
-                      <td className="py-3 px-3 text-slate-500 text-xs">{item.staffName}</td>
+                      <td className="py-3 px-3 text-neutral-600">{item.supplierName}</td>
+                      <td className="py-3 px-3 text-neutral-400 text-[11px]">{item.staffName}</td>
                     </tr>
                   ))
                 )}
@@ -1674,14 +1557,13 @@ function StockOutView({
     const qty = parseInt(quantity, 10);
     if (!qty || qty <= 0) return;
     if (!recipient.trim()) {
-      setErrorMessage('กรุณาระบุชื่อผู้เบิกหรือแผนกที่รับสินค้า');
+      setErrorMessage('กรุณาระบุผู้เบิกหรือแผนก');
       return;
     }
-
     if (!selectedProduct) return;
 
     if (selectedProduct.stock < qty) {
-      setErrorMessage(`สินค้าไม่พอเบิก! คงเหลือในคลังเพียง ${selectedProduct.stock} ชิ้น`);
+      setErrorMessage(`สินค้าไม่พอเบิก (คงเหลือ ${selectedProduct.stock} ชิ้น)`);
       return;
     }
 
@@ -1708,62 +1590,56 @@ function StockOutView({
     onSaveProduct(updatedProduct);
     onAddStockOut(newRecord);
 
-    setSuccessMessage(`เบิกสินค้า ${selectedProduct.name} จำนวน -${qty} (Firebase) สำเร็จ! ตัดสต็อกอัตโนมัติเรียบร้อย`);
+    setSuccessMessage(`เบิกสินค้า ${selectedProduct.name} จำนวน -${qty} สำเร็จ`);
     setRecipient('');
     setNote('');
     setQuantity('1');
-
-    setTimeout(() => setSuccessMessage(''), 4000);
+    setTimeout(() => setSuccessMessage(''), 3000);
   };
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl md:text-2xl font-bold text-slate-900">ระบบเบิกสินค้าออกจากคลัง (Stock Out)</h1>
-        <p className="text-sm text-slate-500">บันทึกการเบิกสินค้า ตรวจสอบสต็อก และตัดสต็อกอัตโนมัติบน Firebase Firestore</p>
+        <h1 className="text-xl font-bold text-neutral-900">เบิกสินค้าออกจากคลัง (Stock Out)</h1>
+        <p className="text-xs text-neutral-500">บันทึกการเบิกและตัดสต็อกอัตโนมัติ</p>
       </div>
 
       {successMessage && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl flex items-center gap-3 shadow-xs">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-          <span className="text-sm font-semibold">{successMessage}</span>
+        <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span className="font-medium">{successMessage}</span>
         </div>
       )}
 
       {errorMessage && (
-        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-center gap-3 shadow-xs">
-          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-          <span className="text-sm font-semibold">{errorMessage}</span>
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span className="font-medium">{errorMessage}</span>
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs lg:col-span-1">
-          <h2 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
-            <ArrowUpRight className="w-5 h-5 text-emerald-600" />
-            <span>ฟอร์มเบิกสินค้าออก</span>
-          </h2>
-          <form onSubmit={handleSubmitStockOut} className="space-y-4">
+        <div className="bg-white p-6 rounded-2xl border border-neutral-200 lg:col-span-1">
+          <h2 className="text-xs font-bold text-neutral-900 uppercase tracking-wider mb-4">ฟอร์มเบิกออก</h2>
+          <form onSubmit={handleSubmitStockOut} className="space-y-3.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">เลือกสินค้า</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">เลือกสินค้า</label>
               <select
                 value={selectedProductId}
                 onChange={e => setSelectedProductId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
               >
                 {products.map(p => (
                   <option key={p.id} value={p.id}>[{p.code}] {p.name} (คงเหลือ: {p.stock})</option>
                 ))}
               </select>
               {selectedProduct && (
-                <p className="text-xs text-emerald-700 mt-1 font-medium">
-                  📦 คงเหลือ: <span className="font-bold">{selectedProduct.stock}</span> ชิ้น
-                </p>
+                <p className="text-[11px] text-neutral-500 mt-1">คงเหลือในคลัง: <strong className="text-neutral-900">{selectedProduct.stock}</strong> ชิ้น</p>
               )}
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">จำนวนที่ต้องการเบิก</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">จำนวนที่เบิก</label>
               <input
                 type="number"
                 required
@@ -1771,72 +1647,71 @@ function StockOutView({
                 max={selectedProduct ? selectedProduct.stock : 9999}
                 value={quantity}
                 onChange={e => setQuantity(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs tabular-nums focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ผู้เบิก / แผนก</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ผู้เบิก / แผนก</label>
               <input
                 type="text"
                 required
                 value={recipient}
                 onChange={e => setRecipient(e.target.value)}
                 placeholder="เช่น แผนกการตลาด"
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">หมายเหตุ</label>
+              <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">หมายเหตุ</label>
               <textarea
                 rows={2}
                 value={note}
                 onChange={e => setNote(e.target.value)}
-                placeholder="ระบุเหตุผล"
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 resize-none"
+                placeholder="ระบุวัตถุประสงค์"
+                className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none resize-none"
               />
             </div>
 
             <button
               type="submit"
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2"
+              className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl transition-all text-xs"
             >
-              <ArrowUpRight className="w-4 h-4" />
-              <span>ยืนยันเบิกสินค้า (ตัดสต็อกอัตโนมัติ)</span>
+              ยืนยันเบิกสินค้า
             </button>
           </form>
         </div>
 
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs lg:col-span-2">
-          <h2 className="text-base font-bold text-slate-900 mb-4">ประวัติการเบิกสินค้าออก (Firebase Firestore)</h2>
+        <div className="bg-white p-6 rounded-2xl border border-neutral-200 lg:col-span-2">
+          <h2 className="text-xs font-bold text-neutral-900 uppercase tracking-wider mb-4">ประวัติการเบิกสินค้าออก</h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                   <th className="py-3 px-3">วันที่</th>
-                  <th className="py-3 px-3">รหัส / สินค้า</th>
+                  <th className="py-3 px-3">สินค้า</th>
                   <th className="py-3 px-3 text-right">จำนวน</th>
                   <th className="py-3 px-3">ผู้เบิก / แผนก</th>
                   <th className="py-3 px-3">ผู้บันทึก</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-neutral-100 text-xs">
                 {stockOutList.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-8 text-center text-slate-400">ยังไม่มีประวัติการเบิกสินค้าออก</td>
+                    <td colSpan={5} className="py-8 text-center text-neutral-400">ยังไม่มีประวัติเบิกออก</td>
                   </tr>
                 ) : (
                   stockOutList.map(item => (
-                    <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-3 text-slate-600 tabular-nums">{item.date}</td>
+                    <tr key={item.id} className="hover:bg-neutral-50/50">
+                      <td className="py-3 px-3 text-neutral-500 tabular-nums">{item.date}</td>
                       <td className="py-3 px-3">
-                        <div className="font-mono text-xs text-slate-400">{item.productCode}</div>
-                        <div className="font-semibold text-slate-800">{item.productName}</div>
+                        <span className="font-mono text-[10px] text-neutral-400 block">{item.productCode}</span>
+                        <span className="font-medium text-neutral-800">{item.productName}</span>
                       </td>
                       <td className="py-3 px-3 text-right tabular-nums font-bold text-rose-600">-{item.quantity}</td>
-                      <td className="py-3 px-3 text-slate-700 font-medium">{item.recipient}</td>
-                      <td className="py-3 px-3 text-slate-500 text-xs">{item.staffName}</td>
+                      <td className="py-3 px-3 font-medium text-neutral-800">{item.recipient}</td>
+                      <td className="py-3 px-3 text-neutral-400 text-[11px]">{item.staffName}</td>
                     </tr>
                   ))
                 )}
@@ -1896,16 +1771,16 @@ function SupplierView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900">ระบบจัดการซัพพลายเออร์ (Supplier Management)</h1>
-          <p className="text-sm text-slate-500">จัดการข้อมูลผู้จำหน่ายบน Firebase Firestore</p>
+          <h1 className="text-xl font-bold text-neutral-900">จัดการซัพพลายเออร์</h1>
+          <p className="text-xs text-neutral-500">ข้อมูลผู้จำหน่ายและแหล่งที่มาสินค้า</p>
         </div>
         {currentUser.role === 'admin' && (
           <button
             onClick={() => setModalOpen(true)}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-2 shrink-0"
+            className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white font-medium text-xs rounded-xl transition-all flex items-center justify-center gap-2 shrink-0"
           >
             <Plus className="w-4 h-4" />
-            <span>เพิ่มซัพพลายเออร์ใหม่</span>
+            <span>เพิ่มซัพพลายเออร์</span>
           </button>
         )}
       </div>
@@ -1914,11 +1789,11 @@ function SupplierView({
         {suppliers.map(sup => {
           const supOrders = stockInList.filter(i => i.supplierId === sup.id);
           return (
-            <div key={sup.id} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between">
+            <div key={sup.id} className="bg-white p-5 rounded-2xl border border-neutral-200 flex flex-col justify-between text-xs">
               <div>
-                <div className="flex items-start justify-between mb-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold">
-                    <Building2 className="w-5 h-5" />
+                <div className="flex items-start justify-between mb-2">
+                  <div className="w-7 h-7 rounded-lg bg-neutral-100 text-neutral-700 flex items-center justify-center font-bold">
+                    <Building2 className="w-4 h-4" />
                   </div>
                   {currentUser.role === 'admin' && (
                     <button
@@ -1927,26 +1802,26 @@ function SupplierView({
                           onDeleteSupplier(sup.id);
                         }
                       }}
-                      className="text-slate-400 hover:text-rose-600 p-1 rounded-lg transition-colors"
+                      className="text-neutral-400 hover:text-rose-600 p-1 rounded-md"
                       title="ลบ"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-                <h3 className="text-base font-bold text-slate-900 mb-1">{sup.name}</h3>
-                <p className="text-xs text-slate-500 mb-4">ผู้ติดต่อ: {sup.contactPerson || '-'}</p>
+                <h3 className="font-bold text-neutral-900 text-sm mb-1">{sup.name}</h3>
+                <p className="text-neutral-500 mb-3">ผู้ติดต่อ: {sup.contactPerson || '-'}</p>
 
-                <div className="space-y-1.5 text-xs text-slate-600 mb-4">
-                  <div>📞 โทร: {sup.phone || '-'}</div>
-                  <div>✉️ อีเมล: {sup.email || '-'}</div>
-                  <div>📍 ที่อยู่: {sup.address || '-'}</div>
+                <div className="space-y-1 text-neutral-600 mb-4">
+                  <div>📞 {sup.phone || '-'}</div>
+                  <div>✉️ {sup.email || '-'}</div>
+                  <div>📍 {sup.address || '-'}</div>
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs">
-                <span className="text-slate-500">ประวัติการสั่งซื้อเข้า:</span>
-                <span className="font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg">
+              <div className="pt-3 border-t border-neutral-100 flex items-center justify-between text-[11px]">
+                <span className="text-neutral-400">ประวัติการสั่งซื้อ:</span>
+                <span className="font-bold text-neutral-900 bg-neutral-100 px-2 py-0.5 rounded-md">
                   {supOrders.length} ครั้ง
                 </span>
               </div>
@@ -1956,74 +1831,74 @@ function SupplierView({
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100">
-            <h2 className="text-lg font-bold text-slate-900 mb-4">เพิ่มข้อมูลซัพพลายเออร์ใหม่ (Firebase)</h2>
-            <form onSubmit={handleAddSupplier} className="space-y-4">
+        <div className="fixed inset-0 bg-neutral-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-neutral-200">
+            <h2 className="text-sm font-bold text-neutral-900 mb-4">เพิ่มซัพพลายเออร์ใหม่</h2>
+            <form onSubmit={handleAddSupplier} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ชื่อบริษัท / ผู้จำหน่าย</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ชื่อบริษัท</label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={e => setName(e.target.value)}
-                  placeholder="เช่น บริษัท เอส.พี. เทรดดิ้ง จำกัด"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  placeholder="เช่น บริษัท เอส.พี. จำกัด"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ผู้ติดต่อ</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ผู้ติดต่อ</label>
                 <input
                   type="text"
                   value={contactPerson}
                   onChange={e => setContactPerson(e.target.value)}
                   placeholder="คุณสมชาย"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">เบอร์โทรศัพท์</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">เบอร์โทรศัพท์</label>
                 <input
                   type="text"
                   value={phone}
                   onChange={e => setPhone(e.target.value)}
                   placeholder="02-XXX-XXXX"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">อีเมล</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">อีเมล</label>
                 <input
                   type="email"
                   value={email}
                   onChange={e => setEmail(e.target.value)}
                   placeholder="email@company.com"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ที่อยู่</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ที่อยู่</label>
                 <textarea
                   rows={2}
                   value={address}
                   onChange={e => setAddress(e.target.value)}
-                  placeholder="ที่อยู่บริษัท"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 resize-none"
+                  placeholder="ที่อยู่"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none resize-none"
                 />
               </div>
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+                  className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-medium rounded-xl transition-colors"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-md transition-colors"
+                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium rounded-xl transition-colors"
                 >
-                  บันทึกสู่ Firebase
+                  บันทึก
                 </button>
               </div>
             </form>
@@ -2057,92 +1932,92 @@ function ReportsView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900">ระบบรายงานและวิเคราะห์ (Reports & Analytics)</h1>
-          <p className="text-sm text-slate-500">รายงานข้อมูลจาก Firebase Firestore</p>
+          <h1 className="text-xl font-bold text-neutral-900">รายงานและวิเคราะห์ (Reports)</h1>
+          <p className="text-xs text-neutral-500">สรุปมูลค่าและประวัติธุรกรรมคลังสินค้า</p>
         </div>
         <button
           onClick={handlePrint}
-          className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl shadow-xs transition-all flex items-center gap-2"
+          className="px-3.5 py-2 bg-white hover:bg-neutral-50 text-neutral-700 border border-neutral-200 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 shadow-2xs"
         >
-          <Printer className="w-4 h-4 text-slate-500" />
-          <span>พิมพ์รายงาน / PDF</span>
+          <Printer className="w-3.5 h-3.5" />
+          <span>พิมพ์รายงาน</span>
         </button>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">มูลค่าคลังสินค้า (ราคาขาย)</span>
-          <div className="text-2xl font-bold text-emerald-700 tabular-nums">
+        <div className="bg-white p-5 rounded-2xl border border-neutral-200">
+          <span className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider block mb-1">มูลค่าคลังสินค้า (ราคาขาย)</span>
+          <div className="text-xl font-bold text-neutral-900 tabular-nums">
             ฿ {totalValuation.toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </div>
         </div>
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">มูลค่าทุนสินค้า (Cost Value)</span>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
+        <div className="bg-white p-5 rounded-2xl border border-neutral-200">
+          <span className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider block mb-1">มูลค่าทุนสินค้า (Cost)</span>
+          <div className="text-xl font-bold text-neutral-900 tabular-nums">
             ฿ {totalCostValuation.toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </div>
         </div>
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block mb-1">กำไรคาดการณ์สุทธิ</span>
-          <div className="text-2xl font-bold text-emerald-600 tabular-nums">
+        <div className="bg-white p-5 rounded-2xl border border-neutral-200">
+          <span className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider block mb-1">กำไรคาดการณ์</span>
+          <div className="text-xl font-bold text-emerald-600 tabular-nums">
             ฿ {(totalValuation - totalCostValuation).toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </div>
         </div>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-2">
+      <div className="bg-white p-2 rounded-2xl border border-neutral-200 flex items-center gap-1.5 w-fit">
         <button
           onClick={() => setReportType('inventory')}
-          className={`px-4 py-2 text-xs font-semibold rounded-xl transition-colors ${
-            reportType === 'inventory' ? 'bg-emerald-600 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-xl transition-colors ${
+            reportType === 'inventory' ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-neutral-100'
           }`}
         >
-          รายงานสินค้าคงเหลือ
+          สินค้าคงเหลือ
         </button>
         <button
           onClick={() => setReportType('stockin')}
-          className={`px-4 py-2 text-xs font-semibold rounded-xl transition-colors ${
-            reportType === 'stockin' ? 'bg-emerald-600 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-xl transition-colors ${
+            reportType === 'stockin' ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-neutral-100'
           }`}
         >
-          รายงานรับสินค้าเข้า (Stock In)
+          รับเข้า (Stock In)
         </button>
         <button
           onClick={() => setReportType('stockout')}
-          className={`px-4 py-2 text-xs font-semibold rounded-xl transition-colors ${
-            reportType === 'stockout' ? 'bg-emerald-600 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-xl transition-colors ${
+            reportType === 'stockout' ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-neutral-100'
           }`}
         >
-          รายงานเบิกสินค้าออก (Stock Out)
+          เบิกออก (Stock Out)
         </button>
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
         {reportType === 'inventory' && (
           <div className="overflow-x-auto">
-            <div className="p-4 border-b border-slate-100 font-bold text-slate-800 text-sm">
-              รายงานสรุปสินค้าคงเหลือในคลัง (Firebase Firestore)
+            <div className="p-4 border-b border-neutral-100 font-bold text-neutral-800 text-xs">
+              รายงานสรุปสินค้าคงเหลือ
             </div>
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                   <th className="py-3 px-4">รหัส SKU</th>
                   <th className="py-3 px-4">ชื่อสินค้า</th>
                   <th className="py-3 px-4">หมวดหมู่</th>
                   <th className="py-3 px-4 text-center">คงเหลือ</th>
-                  <th className="py-3 px-4 text-right">ราคาขาย/หน่วย</th>
-                  <th className="py-3 px-4 text-right">มูลค่ารวม (บาท)</th>
+                  <th className="py-3 px-4 text-right">ราคาขาย</th>
+                  <th className="py-3 px-4 text-right">มูลค่ารวม</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-neutral-100 text-xs">
                 {products.map(p => (
-                  <tr key={p.id} className="hover:bg-slate-50/80">
-                    <td className="py-3 px-4 font-mono text-emerald-700 font-semibold">{p.code}</td>
-                    <td className="py-3 px-4 font-semibold text-slate-800">{p.name}</td>
-                    <td className="py-3 px-4 text-slate-600">{p.category}</td>
+                  <tr key={p.id} className="hover:bg-neutral-50/50">
+                    <td className="py-3 px-4 font-mono text-neutral-900 font-medium">{p.code}</td>
+                    <td className="py-3 px-4 text-neutral-800 font-medium">{p.name}</td>
+                    <td className="py-3 px-4 text-neutral-500">{p.category}</td>
                     <td className="py-3 px-4 text-center tabular-nums font-bold">{p.stock}</td>
                     <td className="py-3 px-4 text-right tabular-nums">฿ {p.price.toLocaleString()}</td>
-                    <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                    <td className="py-3 px-4 text-right tabular-nums font-bold text-neutral-900">
                       ฿ {(p.stock * p.price).toLocaleString()}
                     </td>
                   </tr>
@@ -2154,32 +2029,30 @@ function ReportsView({
 
         {reportType === 'stockin' && (
           <div className="overflow-x-auto">
-            <div className="p-4 border-b border-slate-100 font-bold text-slate-800 text-sm">
-              รายงานประวัติรับสินค้าเข้า (Firebase Firestore)
+            <div className="p-4 border-b border-neutral-100 font-bold text-neutral-800 text-xs">
+              รายงานประวัติรับสินค้าเข้า
             </div>
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                   <th className="py-3 px-4">วันที่</th>
-                  <th className="py-3 px-4">รหัส / สินค้า</th>
+                  <th className="py-3 px-4">สินค้า</th>
                   <th className="py-3 px-4 text-right">จำนวน</th>
                   <th className="py-3 px-4 text-right">ต้นทุน/หน่วย</th>
                   <th className="py-3 px-4">ซัพพลายเออร์</th>
-                  <th className="py-3 px-4">ผู้บันทึก</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-neutral-100 text-xs">
                 {stockInList.map(item => (
-                  <tr key={item.id} className="hover:bg-slate-50/80">
-                    <td className="py-3 px-4 text-slate-600 tabular-nums">{item.date}</td>
+                  <tr key={item.id} className="hover:bg-neutral-50/50">
+                    <td className="py-3 px-4 text-neutral-500 tabular-nums">{item.date}</td>
                     <td className="py-3 px-4">
-                      <div className="font-mono text-xs text-slate-400">{item.productCode}</div>
-                      <div className="font-semibold text-slate-800">{item.productName}</div>
+                      <span className="font-mono text-[10px] text-neutral-400 block">{item.productCode}</span>
+                      <span className="font-medium text-neutral-800">{item.productName}</span>
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums font-bold text-emerald-600">+{item.quantity}</td>
                     <td className="py-3 px-4 text-right tabular-nums">฿ {item.unitCost.toLocaleString()}</td>
-                    <td className="py-3 px-4 text-slate-700 text-xs">{item.supplierName}</td>
-                    <td className="py-3 px-4 text-slate-500 text-xs">{item.staffName}</td>
+                    <td className="py-3 px-4 text-neutral-600">{item.supplierName}</td>
                   </tr>
                 ))}
               </tbody>
@@ -2189,32 +2062,30 @@ function ReportsView({
 
         {reportType === 'stockout' && (
           <div className="overflow-x-auto">
-            <div className="p-4 border-b border-slate-100 font-bold text-slate-800 text-sm">
-              รายงานประวัติเบิกสินค้าออก (Firebase Firestore)
+            <div className="p-4 border-b border-neutral-100 font-bold text-neutral-800 text-xs">
+              รายงานประวัติเบิกสินค้าออก
             </div>
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                   <th className="py-3 px-4">วันที่</th>
-                  <th className="py-3 px-4">รหัส / สินค้า</th>
+                  <th className="py-3 px-4">สินค้า</th>
                   <th className="py-3 px-4 text-right">จำนวน</th>
                   <th className="py-3 px-4">ผู้เบิก / แผนก</th>
                   <th className="py-3 px-4">หมายเหตุ</th>
-                  <th className="py-3 px-4">ผู้บันทึก</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-neutral-100 text-xs">
                 {stockOutList.map(item => (
-                  <tr key={item.id} className="hover:bg-slate-50/80">
-                    <td className="py-3 px-4 text-slate-600 tabular-nums">{item.date}</td>
+                  <tr key={item.id} className="hover:bg-neutral-50/50">
+                    <td className="py-3 px-4 text-neutral-500 tabular-nums">{item.date}</td>
                     <td className="py-3 px-4">
-                      <div className="font-mono text-xs text-slate-400">{item.productCode}</div>
-                      <div className="font-semibold text-slate-800">{item.productName}</div>
+                      <span className="font-mono text-[10px] text-neutral-400 block">{item.productCode}</span>
+                      <span className="font-medium text-neutral-800">{item.productName}</span>
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums font-bold text-rose-600">-{item.quantity}</td>
-                    <td className="py-3 px-4 text-slate-800 font-medium">{item.recipient}</td>
-                    <td className="py-3 px-4 text-slate-500 text-xs">{item.note || '-'}</td>
-                    <td className="py-3 px-4 text-slate-500 text-xs">{item.staffName}</td>
+                    <td className="py-3 px-4 font-medium text-neutral-800">{item.recipient}</td>
+                    <td className="py-3 px-4 text-neutral-400 text-[11px]">{item.note || '-'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -2267,41 +2138,39 @@ function UserManagementView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900">ระบบจัดการผู้ใช้งาน (User Management)</h1>
-          <p className="text-sm text-slate-500">จัดการสิทธิ์บน Firebase Firestore</p>
+          <h1 className="text-xl font-bold text-neutral-900">จัดการผู้ใช้งาน (Admin)</h1>
+          <p className="text-xs text-neutral-500">กำหนดสิทธิ์ Admin และ Staff บน Firebase</p>
         </div>
         <button
           onClick={() => setModalOpen(true)}
-          className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-2 shrink-0"
+          className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white font-medium text-xs rounded-xl transition-all flex items-center justify-center gap-2 shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>เพิ่มผู้ใช้งานใหม่</span>
+          <span>เพิ่มผู้ใช้งาน</span>
         </button>
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden shadow-2xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
-                <th className="py-3.5 px-4">ชื่อ-นามสกุล</th>
-                <th className="py-3.5 px-4">ชื่อผู้ใช้ (Username)</th>
-                <th className="py-3.5 px-4">อีเมล</th>
-                <th className="py-3.5 px-4 text-center">สิทธิ์ (Role)</th>
-                <th className="py-3.5 px-4 text-right">จัดการ</th>
+              <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                <th className="py-3 px-4">ชื่อ-นามสกุล</th>
+                <th className="py-3 px-4">Username / Email</th>
+                <th className="py-3 px-4 text-center">สิทธิ์</th>
+                <th className="py-3 px-4 text-right">จัดการ</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-neutral-100 text-xs">
               {users.map(u => (
-                <tr key={u.id} className="hover:bg-slate-50/80">
-                  <td className="py-3 px-4 font-semibold text-slate-800">{u.fullName}</td>
-                  <td className="py-3 px-4 font-mono text-emerald-700">{u.username}</td>
-                  <td className="py-3 px-4 text-slate-600">{u.email}</td>
+                <tr key={u.id} className="hover:bg-neutral-50/50">
+                  <td className="py-3 px-4 font-semibold text-neutral-900">{u.fullName}</td>
+                  <td className="py-3 px-4 font-mono text-neutral-600">{u.email}</td>
                   <td className="py-3 px-4 text-center">
                     {u.role === 'admin' ? (
-                      <span className="px-2.5 py-1 bg-purple-100 text-purple-700 text-xs font-bold rounded-lg">Admin</span>
+                      <span className="px-2 py-0.5 bg-neutral-900 text-white text-[10px] font-bold rounded-md">Admin</span>
                     ) : (
-                      <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg">Staff</span>
+                      <span className="px-2 py-0.5 bg-neutral-200 text-neutral-700 text-[10px] font-bold rounded-md">Staff</span>
                     )}
                   </td>
                   <td className="py-3 px-4 text-right">
@@ -2312,10 +2181,10 @@ function UserManagementView({
                             onDeleteUser(u.id);
                           }
                         }}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                        className="p-1 text-neutral-400 hover:text-rose-600 rounded-md"
                         title="ลบ"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </td>
@@ -2327,67 +2196,67 @@ function UserManagementView({
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100">
-            <h2 className="text-lg font-bold text-slate-900 mb-4">เพิ่มผู้ใช้งานใหม่ (Firebase)</h2>
-            <form onSubmit={handleAddUser} className="space-y-4">
+        <div className="fixed inset-0 bg-neutral-900/30 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-neutral-200">
+            <h2 className="text-sm font-bold text-neutral-900 mb-4">เพิ่มผู้ใช้งานใหม่</h2>
+            <form onSubmit={handleAddUser} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ชื่อ-นามสกุล</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">ชื่อ-นามสกุล</label>
                 <input
                   type="text"
                   required
                   value={fullName}
                   onChange={e => setFullName(e.target.value)}
                   placeholder="สมชาย ใจดี"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">ชื่อผู้ใช้ (Username)</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">Username</label>
                 <input
                   type="text"
                   required
                   value={username}
                   onChange={e => setUsername(e.target.value)}
                   placeholder="somchai"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">อีเมล</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">อีเมล</label>
                 <input
                   type="email"
                   required
                   value={email}
                   onChange={e => setEmail(e.target.value)}
                   placeholder="somchai@warehouse.com"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">สิทธิ์ (Role)</label>
+                <label className="block text-[11px] font-semibold text-neutral-600 uppercase tracking-wider mb-1">สิทธิ์ (Role)</label>
                 <select
                   value={role}
                   onChange={e => setRole(e.target.value as Role)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs focus:outline-none"
                 >
                   <option value="staff">พนักงาน (Staff)</option>
                   <option value="admin">ผู้ดูแลระบบ (Admin)</option>
                 </select>
               </div>
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+                  className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-medium rounded-xl transition-colors"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-md transition-colors"
+                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium rounded-xl transition-colors"
                 >
-                  บันทึกสู่ Firebase
+                  บันทึก
                 </button>
               </div>
             </form>
